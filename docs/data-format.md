@@ -8,9 +8,10 @@ collision) under the output folder:
 | `HR_<participant_id>_<YYYYMMDD_HHMMSS>.csv` | Primary data: one row per RR interval, plus event rows. |
 | `ECG_<participant_id>_<YYYYMMDD_HHMMSS>.csv` | Raw ECG, one row per sample. Only when ECG is enabled. |
 | `ACC_<participant_id>_<YYYYMMDD_HHMMSS>.csv` | Accelerometer, one row per sample. Only when enabled. |
+| `MARKERS_<participant_id>_<YYYYMMDD_HHMMSS>.csv` | Event markers, one row each. Only when at least one is added. |
 | `raw.jsonl` | Every Bluetooth notification (HR and ECG/ACC frames), lossless, for replay/debugging. |
 | `summary.csv` | `metric,value` pairs for the whole log. Values that cannot be computed are blank. |
-| `session.json` | Metadata (schema 4): participant, device, status, end reason, counts, stream settings, recent events. |
+| `session.json` | Metadata (schema 4): participant, device, status, end reason, counts, stream settings, markers, recent events. |
 | `app.log` | Application log for this session. |
 
 ## HR CSV columns
@@ -34,8 +35,8 @@ fields. Event rows have blank signal fields.
 | `beat_time_est_unix_ms` | Estimated beat time (the last RR in a packet ends at receive time). |
 | `beat_elapsed_est_ms` | Same estimate on the `elapsed_ms` axis. |
 | `contact` | `1`/`0` when the sensor reports contact; blank otherwise. The H10 (fw 5.0.0) reports contact only while ECG or accelerometer streaming is on. |
-| `event` | `start`, `stop`, `disconnect`, `reconnect`, `battery`, `stream`, `warning`, `error`. |
-| `detail` | Event detail (for `stop`: the end reason). |
+| `event` | `start`, `stop`, `disconnect`, `reconnect`, `battery`, `stream`, `marker`, `warning`, `error`. |
+| `detail` | Event detail (for `stop`: the end reason; for `marker`: `<number>: <label>`). |
 
 Beat times are estimates: the standard Heart Rate service carries no sensor timestamp. RR
 durations are exactly what the H10 reports.
@@ -65,6 +66,25 @@ settings; `session.json` `streams` holds the latest settings.
 
 Size guide: ECG adds about 35 MB per hour; the accelerometer about 15 MB per hour at 50 Hz and
 60 MB per hour at 200 Hz.
+
+## Event markers
+
+Added during a recording with **Add marker** or the **M** key. Each marker is written to the
+HR CSV as a `marker` event row (so it sits in time order with the beats) and to
+`MARKERS_*.csv`, and both files are synced to disk straight away.
+
+| Column | Meaning |
+|---|---|
+| `marker` | 1-based marker number within the recording. |
+| `label` | The label typed in the app (up to 200 characters), or `Marker <n>` when none was given. |
+| `pc_time_iso` | PC time when the marker was added, local time with UTC offset, milliseconds. |
+| `pc_time_utc_iso` | Same instant in UTC (`...Z`). |
+| `pc_time_unix_ms` | Same instant as Unix milliseconds (UTC); compare with `sample_time_unix_ms` in the ECG/ACC files. |
+| `elapsed_ms` | Milliseconds since the recording started, on the HR CSV's `elapsed_ms` axis. |
+| `segment` | Connection segment, as in the HR CSV. |
+
+`session.json` lists the markers under `markers` and counts them in `counts.markers`;
+`summary.csv` has a `markers` row.
 
 ## Metrics
 

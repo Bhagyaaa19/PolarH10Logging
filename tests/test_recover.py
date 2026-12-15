@@ -44,3 +44,13 @@ def test_torn_line_and_missing_metadata(tmp_path, clock):
     meta = json.loads((w.folder / "session.json").read_text())
     assert meta["status"] == "interrupted" and meta["counts"]["packets"] == 5
     assert meta["participant_id"] == "P07"
+
+
+def test_recover_counts_markers(tmp_path, clock):
+    w = crashed(tmp_path, clock)
+    w.add_marker("task start")
+    w.add_marker("task end")
+    meta = recover_session(w.folder)
+    assert meta["counts"]["markers"] == 2
+    summ = dict(csv.reader(open(w.folder / "summary.csv", encoding="utf-8")))
+    assert summ["markers"] == "2"

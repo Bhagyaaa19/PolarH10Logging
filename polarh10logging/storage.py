@@ -28,12 +28,15 @@ ECG_HEADER = ["sample_time_utc_iso", "sample_time_unix_ms", "sensor_time_ns",
               "pc_received_unix_ms", "frame_seq", "segment", "ecg_uv"]
 ACC_HEADER = ["sample_time_utc_iso", "sample_time_unix_ms", "sensor_time_ns",
               "pc_received_unix_ms", "frame_seq", "segment", "x_mg", "y_mg", "z_mg"]
+MARKER_HEADER = ["marker", "label", "pc_time_iso", "pc_time_utc_iso", "pc_time_unix_ms",
+                 "elapsed_ms", "segment"]
+MARKER_LABEL_MAX = 200
 SUMMARY_KEYS = [
     "session_id", "participant_id", "condition", "status", "end_reason", "start_time_iso",
     "stop_time_iso", "duration_s", "connected_pct", "device_id", "model", "firmware",
     "battery_start", "battery_end", "packets", "rr_count", "rr_used", "rr_excluded",
     "disconnects", "hr_min", "hr_mean", "hr_max", "rr_mean_ms", "sdnn_ms", "rmssd_ms",
-    "pnn50_pct", "method_note", "app_version", "ecg_samples", "acc_samples",
+    "pnn50_pct", "method_note", "app_version", "ecg_samples", "acc_samples", "markers",
 ]
 SCHEMA_VERSION = 4
 RAW_SCHEMA_VERSION = 1
@@ -145,11 +148,14 @@ class SessionWriter:
         self.segment = 1
         self.counts = {"packets": 0, "rr": 0, "rr_excluded": 0, "errors": 0,
                        "disconnects": 0, "segments": 1, "ecg_frames": 0, "ecg_samples": 0,
-                       "acc_frames": 0, "acc_samples": 0}
+                       "acc_frames": 0, "acc_samples": 0, "markers": 0}
         self.streams: dict[str, dict[str, Any]] = {}
         self._stamp = stamp
         self._stream_files: dict[int, Any] = {}
         self._stream_csv: dict[int, Any] = {}
+        self._marker_f: Any = None
+        self._marker_csv: Any = None
+        self.markers: list[dict[str, Any]] = []
         self.recent_events: deque[dict[str, str]] = deque(maxlen=50)
         self._connected_ms = 0
         self._connected_since: int | None = self.start_mono
@@ -174,7 +180,8 @@ class SessionWriter:
             raise StorageError(f"Write failed in {self.folder}: {e}") from e
 
     def _files(self) -> list[Any]:
-        return [self._csv_f, self._raw_f, *self._stream_files.values()]
+        files = [self._csv_f, self._raw_f, *self._stream_files.values()]
+        return files + [self._marker_f] if self._marker_f is not None else files
 
     def _flush(self, mono: int) -> None:
         for f in self._files():
@@ -276,6 +283,39 @@ class SessionWriter:
         self.recent_events.append({"time_iso": iso_local(wall), "kind": kind, "detail": detail})
         self._flush(mono)
 
+    def add_marker(self, label: str = "") -> dict[str, Any]:
+        """Write a numbered event marker to the HR CSV and the markers CSV, synced to disk.
+
+        Returns the marker as a dict (``marker``, ``label``, ``pc_time_unix_ms``,
+        ``elapsed_ms``, ``segment``)."""
+        label = " ".join(str(label).split())[:MARKER_LABEL_MAX]
+        n = self.counts["markers"] + 1
+        label = label or f"Marker {n}"
+        wall, mono = self.clock.wall_ms(), self.clock.mono_ms()
+        if self._marker_csv is None:
+            name = f"MARKERS_{self.participant_id}_{self._stamp}.csv"
+            try:
+                self._marker_f = open(self.folder / name, "w", encoding="utf-8", newline="")
+            except OSError as e:
+                raise StorageError(f"Could not open {name}: {e}") from e
+            self._marker_csv = csv.writer(self._marker_f, lineterminator="\n")
+            self._guard(self._marker_csv.writerow, MARKER_HEADER)
+        elapsed = mono - self.start_mono
+        self._guard(self._marker_csv.writerow, [n, label, iso_local(wall), iso_utc(wall), wall,
+                                                elapsed, self.segment])
+        self.counts["markers"] = n
+        self._guard(self._csv.writerow, self._base_row(wall, mono) + [
+            "", self.segment, "", "", "", "", "", "", "marker", f"{n}: {label}"])
+        self.recent_events.append({"time_iso": iso_local(wall), "kind": "marker",
+                                   "detail": f"{n}: {label}"})
+        marker = {"marker": n, "label": label, "pc_time_unix_ms": wall, "elapsed_ms": elapsed,
+                  "segment": self.segment}
+        self.markers.append(marker)
+        for f in self._files():  # markers are rare and matter: put them on disk now
+            self._guard(f.flush)
+        self._fsync()
+        return marker
+
     def set_battery(self, pct: int) -> None:
         if self.battery_start is None:
             self.battery_start = pct
@@ -336,6 +376,8 @@ class SessionWriter:
             "duration_s": round(duration, 3), "connected_s": round(connected, 3),
             "reconnect_grace_s": self.grace_s, "pc_timezone": local_offset(self.start_wall),
             "counts": dict(self.counts), "streams": self.streams,
+            "markers": [{**m, "time_iso": iso_local(m["pc_time_unix_ms"])}
+                        for m in self.markers],
             "recent_events": list(self.recent_events),
             "files": files,
         }
@@ -361,6 +403,7 @@ class SessionWriter:
             "rmssd_ms": _fmt(full.rmssd), "pnn50_pct": _fmt(full.pnn50),
             "method_note": METHOD_NOTE, "app_version": __version__,
             "ecg_samples": self.counts["ecg_samples"], "acc_samples": self.counts["acc_samples"],
+            "markers": self.counts["markers"],
         }
         return [(k, "" if vals[k] is None else str(vals[k])) for k in SUMMARY_KEYS]
 

@@ -65,7 +65,7 @@ def recover_session(folder: Path) -> dict[str, Any]:
     meta = _read_meta(folder) or {}
     m = Metrics()
     counts = {"packets": 0, "rr": 0, "rr_excluded": 0, "errors": 0, "disconnects": 0,
-              "segments": 1}
+              "segments": 1, "markers": 0}
     events: list[dict[str, str]] = []
     first = last = None
     header: dict[str, str] = {}
@@ -102,6 +102,8 @@ def recover_session(folder: Path) -> dict[str, Any]:
                 m.break_chain()
             elif row["event"] == "error":
                 counts["errors"] += 1
+            elif row["event"] == "marker":
+                counts["markers"] += 1
             continue
         if packet is None or packet[0] != row["packet_seq"]:
             flush_packet()
@@ -144,6 +146,7 @@ def recover_session(folder: Path) -> dict[str, Any]:
         "sdnn_ms": fmt(full.sdnn), "rmssd_ms": fmt(full.rmssd), "pnn50_pct": fmt(full.pnn50),
         "method_note": METHOD_NOTE, "app_version": meta.get("app_version", __version__),
         "ecg_samples": counts["ecg_samples"], "acc_samples": counts["acc_samples"],
+        "markers": counts["markers"],
     }
     try:
         with open(folder / SUMMARY_CSV, "w", encoding="utf-8", newline="") as f:

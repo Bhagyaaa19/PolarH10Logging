@@ -38,7 +38,11 @@ Runtime, which is already on Windows 11 and on most Windows 10 PCs.
    mid-recording.
 4. Enter a **Participant ID** (a research code, not a name), optionally a condition and
    notes, then click **Start recording**. Every packet is written to disk immediately.
-5. **Stop recording** asks for confirmation, closes the files, writes the summary and shows
+5. To mark a moment (a task starting, a stimulus, anything you want to find later), click
+   **Add marker** in the Recording card or press **M**. Type a label first if you like;
+   otherwise markers are numbered. Markers appear as dashed lines on the charts and are saved
+   with their exact time.
+6. **Stop recording** asks for confirmation, closes the files, writes the summary and shows
    the folder. The strap stays connected, so you can start the next recording right away.
 
 ### When the strap drops out
@@ -65,6 +69,7 @@ folder (`Documents\PolarH10Logging` by default):
 | `HR_*.csv` | One row per RR interval, plus event rows. The primary file. |
 | `ECG_*.csv` | Raw ECG in microvolts, one row per sample (only when ECG is on). |
 | `ACC_*.csv` | Accelerometer in milli-g, one row per sample (only when it is on). |
+| `MARKERS_*.csv` | One row per event marker: number, label and time (only when you add one). |
 | `summary.csv` | `metric,value` pairs for the whole recording. |
 | `session.json` | Metadata: participant, device, status, counts, stream settings, events. |
 | `raw.jsonl` | Every Bluetooth notification, lossless, for replay and debugging. |

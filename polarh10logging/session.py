@@ -96,11 +96,12 @@ class Snapshot:
     stream_config: StreamConfig = field(default_factory=StreamConfig)
     ecg_samples: int = 0
     acc_samples: int = 0
+    markers: int = 0
 
 
 @dataclass(frozen=True)
 class Event:
-    kind: str  # state | packet | info | warning | error | log_started | log_stopped
+    kind: str  # state | packet | info | warning | error | log_started | log_stopped | marker
     detail: str = ""
     snapshot: Snapshot = field(default_factory=Snapshot)
     hr: int | None = None
@@ -109,6 +110,7 @@ class Event:
     stream: int | None = None  # PMD events: pmd.ECG or pmd.ACC
     values: tuple = ()  # PMD samples: uV, or (x, y, z) mG
     times_s: tuple = ()  # PMD sample times, seconds since connection start
+    marker: dict | None = None  # marker events: number, label, chart times
 
 
 class SessionController:
@@ -164,11 +166,12 @@ class SessionController:
                          rr_excluded=w.counts["rr_excluded"],
                          disconnects=w.counts["disconnects"],
                          hr_min=self.metrics.full.hr_min, hr_max=self.metrics.full.hr_max,
-                         ecg_samples=w.counts["ecg_samples"], acc_samples=w.counts["acc_samples"])
+                         ecg_samples=w.counts["ecg_samples"], acc_samples=w.counts["acc_samples"],
+                         markers=w.counts["markers"])
         else:
             extra.update(session_folder=None, elapsed_s=0.0, connected_pct=None, packets=0,
                          rr=0, rr_excluded=0, disconnects=0, hr_min=None, hr_max=None,
-                         ecg_samples=0, acc_samples=0)
+                         ecg_samples=0, acc_samples=0, markers=0)
         snap = replace(self.snap, **extra, **changes)
         live = snap.state in (State.CONNECTED, State.RECONNECTING)
         self.snap = replace(snap, streams_available=frozenset(self.transport.pmd_streams())
@@ -481,6 +484,24 @@ class SessionController:
         self.keep_awake.acquire()
         self._emit("log_started", f"Logging to {writer.folder}")
         return writer.folder
+
+    def add_marker(self, label: str = "") -> dict:
+        """Mark a moment in the running log (call on the loop thread).
+
+        Returns the saved marker plus ``t_s``/``t_wall_s``: its time on the HR and on the
+        ECG/motion chart axes."""
+        if self.writer is None:
+            raise RuntimeError("Start a recording before adding markers")
+        try:
+            marker = self.writer.add_marker(label)
+        except StorageError as e:
+            self._storage_failed(e)
+            raise
+        mono = self.writer.start_mono + marker["elapsed_ms"]
+        marker = {**marker, "t_s": (mono - self._conn_mono0) / 1000,
+                  "t_wall_s": (marker["pc_time_unix_ms"] - self._conn_wall0) / 1000}
+        self._emit("marker", f"Marker {marker['marker']}: {marker['label']}", marker=marker)
+        return marker
 
     def stop_log(self, end_reason: str = "user_stop") -> Path | None:
         if self.writer is None:

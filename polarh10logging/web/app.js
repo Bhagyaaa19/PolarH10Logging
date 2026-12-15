@@ -40,6 +40,7 @@ const ICONS = {
   chevronDown: o => S('<path d="M6 9.5l6 6 6-6"></path>', o),
   drop: o => S('<path d="M12 3.5s6 6.4 6 10.6a6 6 0 0 1-12 0C6 9.9 12 3.5 12 3.5z"></path>', o),
   phone: o => S('<rect x="7" y="3" width="10" height="18" rx="2"></rect><path d="M11 18h2"></path><path d="M3.5 3.5l17 17"></path>', o),
+  flag: o => S('<path d="M5.5 21V4"></path><path d="M5.5 4.5h11l-2.2 4 2.2 4h-11"></path>', o),
   bluetooth: o => S('<path d="M7 7.5l10 9-5 4.5V3l5 4.5-10 9"></path>', o),
   spinner: (o = {}) => `<svg class="spin" width="${o.w || 16}" height="${o.w || 16}" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="display:block;flex-shrink:0">` +
     `<circle cx="12" cy="12" r="9" stroke="${o.stroke || 'currentColor'}" stroke-opacity="0.25" stroke-width="2.6"></circle>` +
@@ -177,7 +178,7 @@ function renderTop(s) {
   disc.innerHTML = ICONS.unlink({ w: 14, stroke: 'var(--ink)' }) + 'Disconnect';
 
   const recording = s.logging;
-  $('#titlebar').classList.toggle('recording', recording);
+  $('#topbar').classList.toggle('recording', recording);
   $('#title-rec').hidden = !recording;
   if (recording) {
     const who = ui.form.participant || '';
@@ -429,12 +430,27 @@ function chartFrame(inner) {
   return `<svg viewBox="0 0 842 252" preserveAspectRatio="none" role="img">${inner}</svg>`;
 }
 
+// dashed numbered lines where markers were added; key picks the HR or ECG/motion time axis
+function markerLines(markers, x, x0, x1, key) {
+  let out = '';
+  for (const m of markers || []) {
+    const xx = x(m[key]);
+    if (!(xx >= x0 && xx <= x1)) continue;
+    const tip = esc(`Marker ${m.marker}: ${m.label}`);
+    const right = xx > x1 - 24;
+    out += `<g><title>${tip}</title>` +
+      `<line x1="${xx.toFixed(1)}" y1="16" x2="${xx.toFixed(1)}" y2="230" stroke="var(--rec)" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.85"></line>` +
+      `<text x="${(xx + (right ? -4 : 4)).toFixed(1)}" y="26" text-anchor="${right ? 'end' : 'start'}" font-size="11" font-weight="700" fill="var(--rec-ink)">${m.marker}</text></g>`;
+  }
+  return out;
+}
+
 function legendLabel(x, y, color, text) {
   return `<rect x="${x}" y="${y}" width="10" height="3" rx="1.5" fill="${color}"></rect>` +
     `<text x="${x + 16}" y="${y + 5}" font-size="11.5" font-weight="600" fill="var(--ink-2)">${text}</text>`;
 }
 
-function drawHrRr(series) {
+function drawHrRr(series, markers) {
   const x0 = 44, x1 = 832, now = series.now, span = series.span;
   const x = t => x0 + ((t - (now - span)) / span) * (x1 - x0);
   const hr = series.hr.filter(p => p[0] >= now - span);
@@ -446,10 +462,11 @@ function drawHrRr(series) {
     polyline(hr, x, hrBand.y, 'var(--hr)', 2) +
     legendLabel(x0, 128, 'var(--rr)', 'RR interval &middot; ms') + rrBand.grid +
     polyline(rr, x, rrBand.y, 'var(--rr)', 1.5) +
+    markerLines(markers, x, x0, x1, 't_s') +
     timeAxis(x0, x1, 247, span, 'min'));
 }
 
-function drawEcg(series) {
+function drawEcg(series, markers) {
   const x0 = 44, x1 = 832, now = series.now, span = series.span;
   const x = t => x0 + ((t - (now - span)) / span) * (x1 - x0);
   const pts = series.ecg.filter(p => p[0] >= now - span);
@@ -457,10 +474,11 @@ function drawEcg(series) {
   return chartFrame(
     legendLabel(x0, 7, 'var(--ecg)', 'ECG &middot; &micro;V') + b.grid +
     polyline(pts, x, b.y, 'var(--ecg)', 1.4) +
+    markerLines(markers, x, x0, x1, 't_wall_s') +
     timeAxis(x0, x1, 247, span, 's'));
 }
 
-function drawAcc(series) {
+function drawAcc(series, markers) {
   const x0 = 44, x1 = 832, now = series.now, span = series.span;
   const x = t => x0 + ((t - (now - span)) / span) * (x1 - x0);
   const axes = ['x', 'y', 'z'].map(k => series[k].filter(p => p[0] >= now - span));
@@ -473,6 +491,7 @@ function drawAcc(series) {
   });
   return chartFrame(legend + b.grid +
     axes.map((pts, i) => polyline(pts, x, b.y, colors[i], 1.4)).join('') +
+    markerLines(markers, x, x0, x1, 't_wall_s') +
     timeAxis(x0, x1, 247, span, 's'));
 }
 
@@ -507,9 +526,9 @@ function renderCharts(s) {
   if (ui.tab === 'ecg' && !s.streams.ecg) { panel.innerHTML = chartEmpty('ecg', s); return; }
   if (ui.tab === 'acc' && !s.streams.acc) { panel.innerHTML = chartEmpty('acc', s); return; }
   if (series.tab !== ui.tab) return;
-  if (ui.tab === 'hr') panel.innerHTML = drawHrRr(series);
-  else if (ui.tab === 'ecg') panel.innerHTML = drawEcg(series);
-  else panel.innerHTML = drawAcc(series);
+  if (ui.tab === 'hr') panel.innerHTML = drawHrRr(series, s.markers);
+  else if (ui.tab === 'ecg') panel.innerHTML = drawEcg(series, s.markers);
+  else panel.innerHTML = drawAcc(series, s.markers);
 }
 
 /* ------------------------------------------------------------------ metrics, events */
@@ -542,6 +561,7 @@ function renderEvents(s) {
   const iconFor = k => k === 'error' ? ICONS.cross({ w: 13, stroke: 'var(--err-ink)' })
     : k === 'warning' ? ICONS.warn({ w: 13, stroke: 'var(--warn-icon)' })
       : k === 'info' ? ICONS.info({ w: 13, stroke: 'var(--info-ink)' })
+      : k === 'marker' ? ICONS.flag({ w: 13, stroke: 'var(--rec-ink)' })
         : ICONS.link({ w: 13, stroke: 'var(--ok)' });
   list.innerHTML = s.events.slice(0, 3).map(e =>
     `<li><span class="time">${esc(e.time)}</span>
@@ -603,12 +623,21 @@ function activeCardHtml(s) {
         <div><div class="k">Excluded RR<span title="RR outside 300-2000 ms is kept in the file but left out of metrics" style="display:inline-flex">${ICONS.info({ w: 12, stroke: 'var(--muted)' })}</span></div><div class="v" id="c-excl">0</div></div>
         <div><div class="k">Disconnects</div><div class="v" id="c-disc">0</div></div>
         <div><div class="k">File size</div><div class="v" id="c-size">0 MB</div></div>
-        <div><div class="k">Segment</div><div class="v" id="c-seg">1</div></div>
+        <div><div class="k">Markers</div><div class="v" id="c-markers">0</div></div>
       </div>
       <div style="display:flex;flex-direction:column;gap:3px">
         <div class="saving-as">${ICONS.file({ w: 14, stroke: 'var(--muted)' })}Saving as <b>CSV</b></div>
         <div class="path" id="rec-path" title="">${esc(sess.folder || '')}</div>
       </div>
+      </div>
+      <div class="marker-box" role="group" aria-label="Event markers">
+        <div class="row">
+          <input id="marker-label" class="input" type="text" maxlength="200" autocomplete="off"
+                 placeholder="Label (optional)" aria-label="Marker label">
+          <button type="button" class="btn" data-act="marker" title="Add a marker at this moment (M)">
+            ${ICONS.flag({ w: 16, stroke: 'var(--rec)' })}Add marker</button>
+        </div>
+        <div class="hint"><kbd>M</kbd><span id="marker-last">Press M or Enter to mark this moment</span></div>
       </div>
       <div class="rec-actions">
         <button type="button" class="btn danger" style="flex:1" data-act="ask-stop">
@@ -672,6 +701,12 @@ function renderRecCard(s) {
       : mode === 'active' ? activeCardHtml(s)
         : mode === 'confirm' ? confirmCardHtml(s) : savedCardHtml(s);
     if (mode === 'idle') wireForm(s);
+    if (mode === 'active') {
+      $('#marker-label').addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); addMarker(); }
+        if (e.key === 'Escape') e.target.blur();
+      });
+    }
   }
   if (mode === 'active') {
     const sess = s.session;
@@ -688,7 +723,11 @@ function renderRecCard(s) {
     disc.textContent = sess.disconnects;
     disc.classList.toggle('warn', sess.disconnects > 0);
     $('#c-size').textContent = megabytes(sess.bytes);
-    $('#c-seg').textContent = sess.disconnects + 1;
+    $('#c-markers').textContent = sess.markers;
+    const lastMarker = s.markers.length ? s.markers[s.markers.length - 1] : null;
+    $('#marker-last').textContent = lastMarker
+      ? `Last: #${lastMarker.marker} ${lastMarker.label}`
+      : 'Press M or Enter to mark this moment';
     const p = $('#rec-path');
     p.textContent = sess.folder || '';
     p.title = sess.folder || '';
@@ -872,6 +911,19 @@ function applyTheme(theme) {
   const dark = theme === 'dark' ||
     (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  if (api && api.set_dark_titlebar) api.set_dark_titlebar(dark);
+}
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (last && last.settings.theme === 'system') applyTheme('system');
+});
+
+// If the window came up bigger than the visible screen (title bar or edges off screen),
+// maximize it so every button can be reached.
+function fitWindowOnce() {
+  const sc = window.screen;
+  const offTop = window.screenY < (sc.availTop || 0) - 8;
+  const tooBig = window.outerHeight > sc.availHeight + 16 || window.outerWidth > sc.availWidth + 16;
+  if (offTop || tooBig) api.fit_window();
 }
 
 /* ------------------------------------------------------------------ recovery + toast */
@@ -951,6 +1003,25 @@ async function startRecording() {
   }
 }
 
+let markerBusy = false;
+async function addMarker() {
+  if (!last || !last.logging || markerBusy) return;
+  markerBusy = true;
+  const input = $('#marker-label');
+  const label = input ? input.value.trim() : '';
+  try {
+    const res = await api.add_marker(label);
+    if (res.ok) {
+      if (input) input.value = '';
+      toast('ok', `Marker ${res.marker} added \u00b7 ${res.label}`);
+    } else {
+      toast('err', res.message);
+    }
+  } finally {
+    markerBusy = false;
+  }
+}
+
 const ACTIONS = {
   scan: () => { ui.scannedOnce = true; api.scan(); },
   connect: el => api.connect(el.dataset.id || ''),
@@ -974,6 +1045,7 @@ const ACTIONS = {
   'acc-rate': el => api.set_streams(last.streams.ecg, last.streams.acc, Number(el.dataset.value), last.streams.accRange),
   'acc-range': el => api.set_streams(last.streams.ecg, last.streams.acc, last.streams.accRate, Number(el.dataset.value)),
   start: () => startRecording(),
+  marker: () => addMarker(),
   'ask-stop': () => { ui.confirmStop = true; ui.recMode = null; },
   keep: () => { ui.confirmStop = false; ui.recMode = null; },
   stop: () => { ui.confirmStop = false; ui.recMode = null; api.stop_log(); },
@@ -1003,9 +1075,6 @@ $('#btn-disconnect').onclick = () => api.disconnect();
 $('#btn-events-toggle').onclick = () => { ui.eventsOpen = !ui.eventsOpen; if (last) render(last); };
 $('#btn-bt-settings').onclick = () => api.open_bluetooth_settings();
 $('#btn-browse').onclick = async () => { await api.browse_output(); ui.settingsDirty = false; };
-$('#win-min').onclick = () => api.minimize();
-$('#win-max').onclick = () => api.toggle_maximize();
-$('#win-close').onclick = () => api.close();
 $('#grace-minus').onclick = () => nudgeGrace(-1);
 $('#grace-plus').onclick = () => nudgeGrace(1);
 $('#grace-value').addEventListener('change', () => nudgeGrace(0));
@@ -1025,6 +1094,13 @@ function nudgeGrace(delta) {
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && ui.confirmStop) { ui.confirmStop = false; ui.recMode = null; if (last) render(last); }
+  // M adds a marker while recording, unless the user is typing somewhere
+  const typing = e.target.closest && e.target.closest('input, textarea, [contenteditable]');
+  if ((e.key === 'm' || e.key === 'M') && !typing && !e.ctrlKey && !e.altKey && !e.metaKey &&
+      !e.repeat && last && last.logging && !ui.confirmStop) {
+    e.preventDefault();
+    addMarker();
+  }
 });
 
 /* ------------------------------------------------------------------ poll loop */
@@ -1049,5 +1125,6 @@ async function tick() {
 
 window.addEventListener('pywebviewready', () => {
   api = window.pywebview.api;
+  try { fitWindowOnce(); } catch (err) { console.error('fit check failed', err); }
   tick();
 });
