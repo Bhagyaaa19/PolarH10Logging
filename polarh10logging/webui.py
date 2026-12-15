@@ -44,6 +44,9 @@ MAX_POINTS = 900  # more than the chart is wide in pixels
 EVENT_KEEP = 40
 SCAN_TIMEOUT_S = 10.0  # the connect screen promises "about 10 seconds"
 CLOSE_TIMEOUT_S = 8.0
+MARKER_KEEP = 200  # markers kept for drawing on the charts
+WINDOW_SIZE = (1280, 800)  # preferred size, in logical (scaled) pixels
+WINDOW_MIN = (960, 600)
 
 
 class AsyncRunner:
@@ -107,6 +110,8 @@ class Api:
         self.lost: dict | None = None  # set when the grace period ran out
         self.closing = False
         self.ui_ready = False
+        self.markers: list[dict] = []  # this recording's markers, for the charts
+        self._title = APP_NAME
         self.hr_pts: deque[tuple[float, float]] = deque()
         self.rr_pts: deque[tuple[float, float]] = deque()
         self.ecg_pts: deque[tuple[float, float]] = deque()
@@ -153,6 +158,11 @@ class Api:
         if e.kind == "state" and "Connected to" in e.detail:
             self._clear_charts()
             self.lost = None
+        if e.kind == "log_started":
+            self.markers = []
+        if e.kind == "marker" and e.marker:
+            self.markers.append({k: e.marker[k] for k in ("marker", "label", "t_s", "t_wall_s")})
+            del self.markers[:-MARKER_KEEP]
         if before_logging and not self.snap.logging:
             self._remember_saved()
         if e.kind == "error" and "grace period expired" in e.detail:
@@ -188,6 +198,7 @@ class Api:
             d.clear()
         self.now_s = self.ecg_now = self.acc_now = 0.0
         self.last_rr = None
+        self.markers = []
 
     def _add_row(self, kind: str, detail: str) -> None:
         self.log_rows.append({"time": time.strftime("%H:%M:%S"), "kind": kind, "text": detail})
@@ -224,6 +235,7 @@ class Api:
         s = self.snap
         dev, det = s.device, s.details
         live = s.state in (State.CONNECTED, State.RECONNECTING)
+        self._update_title(s)
         out = {
             "version": __version__,
             "state": s.state.value,
@@ -271,8 +283,10 @@ class Api:
                 "disconnects": s.disconnects,
                 "ecgSamples": s.ecg_samples,
                 "accSamples": s.acc_samples,
+                "markers": s.markers,
                 "bytes": _folder_size(s.session_folder) if s.session_folder else 0,
             },
+            "markers": self.markers if s.logging else [],
             "saved": self.saved,
             "lostNotice": self.lost,
             "events": self.log_rows[::-1][:12],
@@ -401,6 +415,14 @@ class Api:
     def stop_log(self) -> None:
         self.runner.call(self.ctrl.stop_log)
 
+    def add_marker(self, label: str = "") -> dict:
+        """Mark this moment in the running recording, with an optional label."""
+        try:
+            m = self.runner.call(self.ctrl.add_marker, str(label or "")).result(timeout=5)
+        except Exception as e:  # noqa: BLE001 - shown as a toast
+            return {"ok": False, "message": str(e)}
+        return {"ok": True, "message": "", "marker": m["marker"], "label": m["label"]}
+
     def dismiss_saved(self) -> None:
         self.saved = None
 
@@ -448,22 +470,41 @@ class Api:
         if sys.platform == "win32":
             os.startfile("ms-settings:bluetooth")  # noqa: S606
 
-    # --- window chrome -------------------------------------------------------------------
-    def minimize(self) -> None:
-        if self._window:
-            self._window.minimize()
+    # --- window --------------------------------------------------------------------------
+    def _update_title(self, s: Snapshot) -> None:
+        """Show the recording clock in the title bar and taskbar while recording."""
+        title = APP_NAME
+        if s.logging:
+            secs = int(s.elapsed_s)
+            clock = f"{secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}"
+            who = s.session_folder.name.rsplit("_", 2)[0] if s.session_folder else ""
+            who = f" \u00b7 {who}" if who else ""
+            title = f"\u25cf REC {clock}{who} \u2014 {APP_NAME}"
+        if title != self._title and self._window is not None:
+            self._title = title
+            try:
+                self._window.set_title(title)
+            except Exception:  # noqa: BLE001 - cosmetic
+                log.debug("set_title failed", exc_info=True)
 
-    def toggle_maximize(self) -> None:
-        if not self._window:
-            return
-        if getattr(self._window, "maximized", False):
-            self._window.restore()
-        else:
+    def fit_window(self) -> None:
+        """Called by the page when the window does not fit on screen: maximize it."""
+        if self._window is not None:
+            log.info("window larger than the screen; maximizing")
             self._window.maximize()
 
-    def close(self) -> None:
-        if self._window:
-            self._window.destroy()
+    def set_dark_titlebar(self, dark: bool) -> None:
+        """Match the Windows title bar to the app theme (Windows 10 20H1 and later)."""
+        if sys.platform != "win32" or self._window is None:
+            return
+        try:
+            import ctypes
+            hwnd = self._window.native.Handle.ToInt32()
+            value = ctypes.c_int(1 if dark else 0)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value),
+                                                       ctypes.sizeof(value))
+        except Exception:  # noqa: BLE001 - cosmetic
+            log.debug("dark title bar not set", exc_info=True)
 
     # --- shutdown ------------------------------------------------------------------------
     def shutdown(self) -> bool:
@@ -514,14 +555,50 @@ def _open_in_explorer(folder: Path) -> None:
         subprocess.Popen(["xdg-open", str(folder)])
 
 
+def window_geometry(work: tuple[int, int, int, int] | None) -> dict:
+    """Size and place the window inside the screen's work area (the part the taskbar leaves).
+
+    ``work`` is (x, y, width, height) in logical pixels. On a screen too small for the
+    preferred size the window starts maximized, so its title bar is never off screen."""
+    w, h = WINDOW_SIZE
+    if work is None:
+        return {"width": w, "height": h, "min_size": WINDOW_MIN}
+    x0, y0, ww, wh = work
+    width, height = min(w, ww), min(h, wh)
+    return {
+        "width": width, "height": height,
+        "x": x0 + (ww - width) // 2, "y": y0 + (wh - height) // 2,
+        "min_size": (min(WINDOW_MIN[0], ww), min(WINDOW_MIN[1], wh)),
+        "maximized": ww < w + 40 or wh < h + 40,
+    }
+
+
+def _work_area() -> tuple[int, int, int, int] | None:
+    """The primary screen's work area, or None when it cannot be read."""
+    try:
+        screens = webview.screens
+        if not screens:
+            return None
+        s = next((s for s in screens if s.x == 0 and s.y == 0), screens[0])
+        f = s.frame
+        if f is not None and hasattr(f, "Width"):
+            area = (int(f.X), int(f.Y), int(f.Width), int(f.Height))
+        else:
+            area = (s.x, s.y, s.width, s.height)
+        log.info("screen %s, work area %s", s, area)
+        return area if area[2] > 0 and area[3] > 0 else None
+    except Exception:  # noqa: BLE001 - fall back to the default size
+        log.warning("could not read the screen size", exc_info=True)
+        return None
+
+
 def main() -> None:
     setup_logging()
     log.info("web UI start %s", __version__)
     fake = "--fake" in sys.argv or os.environ.get("POLARH10_FAKE") == "1"
     api = Api(fake=fake)
     window = webview.create_window(APP_NAME, str(WEB_DIR / "index.html"), js_api=api,
-                                   width=1280, height=800, min_size=(1024, 700),
-                                   frameless=True, easy_drag=False, background_color="#f3f4f6")
+                                   background_color="#f3f4f6", **window_geometry(_work_area()))
     api._window = window
     window.events.closing += api.shutdown
     webview.start(gui="edgechromium" if sys.platform == "win32" else None)

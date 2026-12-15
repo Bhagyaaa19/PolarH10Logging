@@ -212,3 +212,22 @@ async def test_replay_raw_jsonl(tmp_path, clock):
     assert [e.hr for e in got if e.kind == "packet"] == [70, 71, 72, 73, 74]
     assert c2.metrics.rr_count == 10
     await c2.disconnect()
+
+
+async def test_markers_need_a_recording_and_reach_the_ui(tmp_path, clock):
+    c, t, events = make(clock)
+    await c.connect(t.device)
+    with pytest.raises(RuntimeError):
+        c.add_marker("too early")
+    clock.advance(4000)
+    folder = c.start_log(LogOptions("P07", tmp_path))
+    clock.advance(2500)
+    m = c.add_marker("stressor on")
+    assert (m["marker"], m["label"]) == (1, "stressor on")
+    assert m["t_s"] == pytest.approx(6.5) and m["t_wall_s"] == pytest.approx(6.5)
+    assert events[-1].kind == "marker" and events[-1].marker["marker"] == 1
+    assert c.snap.markers == 1
+    c.stop_log()
+    assert c.snap.markers == 0
+    assert [r["detail"] for r in csv_rows(folder) if r["event"] == "marker"] == ["1: stressor on"]
+    await c.disconnect()

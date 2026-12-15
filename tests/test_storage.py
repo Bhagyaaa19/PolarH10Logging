@@ -152,3 +152,35 @@ def test_output_root_unwritable(tmp_path, monkeypatch):
     monkeypatch.setattr(storage.shutil, "disk_usage", lambda p: type("U", (), {"free": 10})())
     with pytest.raises(StorageError, match="250 MiB"):
         storage.check_output_root(tmp_path)
+
+
+def test_markers_written_to_hr_csv_markers_csv_and_metadata(tmp_path, clock):
+    w = make(tmp_path, clock)
+    clock.advance(1500)
+    m1 = w.add_marker("  eyes   closed ")
+    clock.advance(2000)
+    m2 = w.add_marker("")
+    assert (m1["marker"], m1["label"], m1["elapsed_ms"]) == (1, "eyes closed", 1500)
+    assert (m2["marker"], m2["label"]) == (2, "Marker 2")
+    marker_rows = [r for r in rows(w) if r["event"] == "marker"]
+    assert [r["detail"] for r in marker_rows] == ["1: eyes closed", "2: Marker 2"]
+    assert marker_rows[0]["pc_time_unix_ms"] == str(m1["pc_time_unix_ms"])
+    path = w.folder / "MARKERS_P07_" f"{w._stamp}.csv"
+    with open(path, encoding="utf-8", newline="") as f:
+        saved = list(csv.DictReader(f))
+    assert list(saved[0]) == storage.MARKER_HEADER
+    assert [(r["marker"], r["label"], r["elapsed_ms"]) for r in saved] == [
+        ("1", "eyes closed", "1500"), ("2", "Marker 2", "3500")]
+    assert saved[1]["pc_time_utc_iso"] == iso_utc(m2["pc_time_unix_ms"])
+    w.finalize("complete", "user_stop", Metrics().window(None), None, None)
+    meta = json.loads((w.folder / "session.json").read_text())
+    assert meta["counts"]["markers"] == 2
+    assert [m["label"] for m in meta["markers"]] == ["eyes closed", "Marker 2"]
+    assert path.name in meta["files"]
+    summ = dict(csv.reader(open(w.folder / "summary.csv", encoding="utf-8")))
+    assert summ["markers"] == "2"
+
+
+def test_marker_label_is_truncated(tmp_path, clock):
+    w = make(tmp_path, clock)
+    assert len(w.add_marker("x" * 500)["label"]) == storage.MARKER_LABEL_MAX
